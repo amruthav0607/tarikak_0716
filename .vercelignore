@@ -1,0 +1,12 @@
+.git
+.venv
+venv
+__pycache__
+*.pyc
+assets
+src
+main.py
+render_outputs.py
+serve.py
+requirements.txt
+README.md

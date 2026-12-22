@@ -1,4 +1,4 @@
-"""Deterministic 4-stage cinematic animation engine for TARIKA ASCII Portrait Reveal."""
+"""Deterministic animation engines for TARIKA ASCII Portrait Reveal (full-face & full-colour eyes)."""
 
 from __future__ import annotations
 
@@ -7,9 +7,16 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .config import PortraitConfig
+from .config import PortraitConfig, resolve_font_path
+from .eye_animation import EyesOnlyRig
 from .image_processor import ProcessedPortrait
-from .typography import WordSpan, create_atlas, extract_word_spans
+from .typography import (
+    GlyphAtlas,
+    WordSpan,
+    build_grid_mask_and_chars,
+    create_atlas,
+    extract_word_spans,
+)
 
 
 def _smoothstep(edge0: float, edge1: float, x: float) -> float:
@@ -27,6 +34,14 @@ def _ease_cinematic(t: float) -> float:
     return 0.30 * e_in_out + 0.70 * e_out_quart
 
 
+def _ease_eye_open(t: float) -> float:
+    """Natural human eyelid opening: gentle lift, smooth sweep, soft resting settle."""
+    t = max(0.0, min(1.0, t))
+    # Smooth quintic blend with gentle start (no mechanical linear snap or overshoot)
+    s = t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+    return 0.65 * s + 0.35 * (1.0 - (1.0 - t) ** 2.6)
+
+
 @dataclass
 class _Particle:
     span: WordSpan
@@ -41,8 +56,29 @@ class _Particle:
     letter_stagger: float  # >0 for Stage 1 words whose letters awaken one by one
 
 
+@dataclass
+class _ColorWordParticle:
+    text: str
+    final_x: int
+    final_y: int
+    width: int
+    height: int
+    glyph_mask: np.ndarray        # float32 (cell_h, width) in [0, 1]
+    letter_masks: list[np.ndarray]
+    target_rgb_patch: np.ndarray  # float32 (cell_h, width, 3) closed-eye final lit RGB
+    flight_color: np.ndarray      # float32 (3,) natural luminous RGB colour during flight
+    start_x: float
+    start_y: float
+    ctrl_x: float
+    ctrl_y: float
+    t_start: float
+    t_end: float
+    is_pioneer: bool
+    letter_stagger: float
+
+
 class TarikaAnimationEngine:
-    """Animates every TARIKA word span across 4 stages into the exact final portrait."""
+    """Preserved original full-face grayscale 4-stage Bezier word-ribbon engine."""
 
     def __init__(self, portrait: ProcessedPortrait, cfg: PortraitConfig) -> None:
         self.portrait = portrait
@@ -65,20 +101,17 @@ class TarikaAnimationEngine:
         self.rng = np.random.default_rng(cfg.random_seed)
         self.particles = self._build_choreography()
 
-        # Precompute exact final portrait buffer (for instant Stage 4 rendering & sanity check)
         self.final_frame = np.zeros((self.canvas_h, self.canvas_w), dtype=np.float32)
         for sp in self.spans:
             y0, x0 = sp.final_y, sp.final_x
             self.final_frame[y0 : y0 + sp.height, x0 : x0 + sp.width] = sp.target_patch
 
-        # Incremental settled cache for flicker-free, fast playback
         self._settled = np.zeros((self.canvas_h, self.canvas_w), dtype=np.float32)
         self._frame_buf = np.zeros((self.canvas_h, self.canvas_w), dtype=np.float32)
         self._baked = [False] * len(self.particles)
         self._last_time = -1.0
 
     def _build_choreography(self) -> list[_Particle]:
-        """Assign smooth curved Bezier paths and layered emotional reveal timing."""
         cfg = self.cfg
         p = self.portrait
         rng = self.rng
@@ -88,11 +121,7 @@ class TarikaAnimationEngine:
         rx = max(1.0, p.portrait_w * 0.52)
         ry = max(1.0, p.portrait_h * 0.54)
 
-        # Pick 18 widely spaced pioneer full "TARIKA" words for minimal Stage 1 awakening
-        full_candidates = [
-            i for i, sp in enumerate(self.spans)
-            if sp.is_full_word
-        ]
+        full_candidates = [i for i, sp in enumerate(self.spans) if sp.is_full_word]
         rng.shuffle(full_candidates)
         pioneer_indices: list[int] = []
         min_dist_sq = 155.0 ** 2
@@ -119,10 +148,8 @@ class TarikaAnimationEngine:
             nx = (cx_sp - face_cx) / rx
             ny = (cy_sp - face_cy) / ry
             face_dist = math.sqrt((nx * 1.10) ** 2 + (ny * 1.05) ** 2)
-            # Soft center emphasis only (avoids mechanical donut/hole artifact)
             focus_t = max(0.0, min(1.0, 1.0 - face_dist / 1.35))
             lum_norm = max(0.0, min(1.0, sp.mean_lum / 255.0))
-            # Smooth organic wave field so words gather like living mist across the canvas
             wave = (
                 0.5
                 + 0.25 * math.sin(nx * 3.1 + ny * 2.3)
@@ -135,13 +162,8 @@ class TarikaAnimationEngine:
                 t_start = 0.22 + rank * 0.10
                 flight_dur = float(rng.uniform(4.4, 5.8))
                 t_end = min(cfg.stage2_end + 1.4, t_start + flight_dur)
-                # First 12 pioneers awaken letter-by-letter (T -> A -> R -> I -> K -> A)
                 letter_stagger = 0.075 if rank < 12 else 0.03
             else:
-                # Organic blended reveal:
-                # - No harsh circular hole or rectangular border popping in early
-                # - Subtle bias so structure emerges everywhere simultaneously while
-                #   the finest facial highlights (eyes, smile, catchlights) finish last
                 mix_start = float(rng.random())
                 t_start = (
                     1.95
@@ -152,7 +174,6 @@ class TarikaAnimationEngine:
                 )
                 t_start = max(1.90, min(5.85, t_start))
 
-                # Spread arrivals smoothly across 5.6s -> 11.75s (zero dead ring!)
                 mix_end = float(rng.random())
                 t_end = (
                     5.60
@@ -168,26 +189,20 @@ class TarikaAnimationEngine:
                 t_start = min(t_start, t_end - 2.2)
                 letter_stagger = 0.0
 
-            # Start positions: graceful wide distribution across dark canvas & outer rim
             angle = math.atan2(ny, nx) + float(rng.uniform(-0.55, 0.55))
             if is_pioneer:
-                # Pioneers emerge softly across visible black darkness so opening is captivating
                 sx = float(rng.uniform(160.0, self.canvas_w - 200.0))
                 sy = float(rng.uniform(110.0, self.canvas_h - 120.0))
             else:
-                mode_roll = float(rng.random())
-                if mode_roll < 0.58:
-                    # Sweep inward from wide outer dark margins & off-screen edges
+                if float(rng.random()) < 0.58:
                     radius_x = float(rng.uniform(self.canvas_w * 0.40, self.canvas_w * 0.64))
                     radius_y = float(rng.uniform(self.canvas_h * 0.40, self.canvas_h * 0.64))
                     sx = face_cx + math.cos(angle) * radius_x
                     sy = face_cy + math.sin(angle) * radius_y
                 else:
-                    # Softly emerge across the whole canvas like drifting starlight
                     sx = float(rng.uniform(-70.0, self.canvas_w + 40.0))
                     sy = float(rng.uniform(-50.0, self.canvas_h + 40.0))
 
-            # Curved Bezier control point perpendicular to travel vector (organic ribbon swirl)
             dx = sp.final_x - sx
             dy = sp.final_y - sy
             chord = math.hypot(dx, dy) + 1e-5
@@ -199,7 +214,6 @@ class TarikaAnimationEngine:
             ctrl_x = (sx + sp.final_x) * 0.5 + perp_x * bend
             ctrl_y = (sy + sp.final_y) * 0.5 + perp_y * bend
 
-            # Subtle silver-white flight luminance foreshadowing tonal depth
             flight_lum = 128.0 + 96.0 * (lum_norm ** 0.70)
             if is_pioneer:
                 flight_lum = max(flight_lum, 232.0)
@@ -219,7 +233,6 @@ class TarikaAnimationEngine:
                 )
             )
 
-        # Deterministic sort by arrival time keeps draw order clean & stable
         particles.sort(key=lambda pt: (pt.t_end, pt.t_start))
         return particles
 
@@ -227,15 +240,13 @@ class TarikaAnimationEngine:
     def _blit_subpixel_max(
         canvas: np.ndarray, sprite: np.ndarray, x: float, y: float
     ) -> None:
-        """Composite a float32 sprite at sub-pixel (x, y) using max-blending to prevent flicker."""
-        ch, cw = canvas.shape
-        sh, sw = sprite.shape
+        ch, cw = canvas.shape[:2]
+        sh, sw = sprite.shape[:2]
         ix = math.floor(x)
         iy = math.floor(y)
         fx = x - ix
         fy = y - iy
 
-        # Fast reject if entirely off-screen
         if ix >= cw or iy >= ch or ix + sw + 1 <= 0 or iy + sh + 1 <= 0:
             return
 
@@ -255,13 +266,13 @@ class TarikaAnimationEngine:
             )
             return
 
-        # Exact bilinear splat across (sh+1, sw+1) gives silky jitter-free motion
         w00 = (1.0 - fx) * (1.0 - fy)
         w10 = fx * (1.0 - fy)
         w01 = (1.0 - fx) * fy
         w11 = fx * fy
 
-        shifted = np.zeros((sh + 1, sw + 1), dtype=np.float32)
+        shifted_shape = (sh + 1, sw + 1) if sprite.ndim == 2 else (sh + 1, sw + 1, sprite.shape[2])
+        shifted = np.zeros(shifted_shape, dtype=np.float32)
         shifted[:sh, :sw] += sprite * w00
         shifted[:sh, 1:] += sprite * w10
         shifted[1:, :sw] += sprite * w01
@@ -282,21 +293,16 @@ class TarikaAnimationEngine:
         )
 
     def reset(self) -> None:
-        """Reset cached settled buffer to t = 0."""
         self._settled.fill(0.0)
         self._baked = [False] * len(self.particles)
         self._last_time = -1.0
 
     def render_frame(self, t: float) -> np.ndarray:
-        """Render the exact grayscale uint8 frame (canvas_h, canvas_w) at timestamp t seconds."""
         t = max(0.0, min(self.cfg.duration, float(t)))
-
-        # Fast path for Stage 4 final hold: guaranteed pixel-identical to static 1080p render
         if t >= self.cfg.stage3_end:
             self._last_time = t
             return np.clip(self.final_frame, 0.0, 255.0).astype(np.uint8)
 
-        # If seeking backwards, reset settled cache cleanly
         if t < self._last_time:
             self.reset()
 
@@ -304,7 +310,6 @@ class TarikaAnimationEngine:
         baked = self._baked
         particles = self.particles
 
-        # First bake newly arrived words permanently onto settled layer (pixel-exact)
         for i, pt in enumerate(particles):
             if baked[i]:
                 continue
@@ -314,13 +319,11 @@ class TarikaAnimationEngine:
                 settled[y0 : y0 + sp.height, x0 : x0 + sp.width] = sp.target_patch
                 baked[i] = True
             else:
-                # particles are sorted by t_end, so remaining particles haven't arrived yet
                 break
 
         np.copyto(self._frame_buf, settled)
         frame = self._frame_buf
 
-        # Composite currently active moving TARIKA word ribbons
         for i, pt in enumerate(particles):
             if baked[i] or t < pt.t_start:
                 continue
@@ -330,13 +333,10 @@ class TarikaAnimationEngine:
             u = _ease_cinematic(raw_u)
             inv = 1.0 - u
 
-            # Quadratic Bezier arc position
             px = inv * inv * pt.start_x + 2.0 * inv * u * pt.ctrl_x + u * u * sp.final_x
             py = inv * inv * pt.start_y + 2.0 * inv * u * pt.ctrl_y + u * u * sp.final_y
 
-            # Smooth opacity fade-in and target luminance crossfade
             if pt.letter_stagger > 0.0 and (t - pt.t_start) < 1.6:
-                # Stage 1 poetic awakening: individual letters fade in one by one
                 sprite = np.zeros_like(sp.glyph_mask)
                 cw = self.atlas.cell_w
                 dt = t - pt.t_start
@@ -359,7 +359,6 @@ class TarikaAnimationEngine:
         return np.clip(frame, 0.0, 255.0).astype(np.uint8)
 
     def get_stage_label(self, t: float) -> str:
-        """Return a human-readable stage name for the given timestamp."""
         if t < self.cfg.stage1_end:
             return "Stage 1 – Empty Screen"
         if t < self.cfg.stage2_end:
@@ -367,3 +366,306 @@ class TarikaAnimationEngine:
         if t < self.cfg.stage3_end:
             return "Stage 3 – Face Formation"
         return "Stage 4 – Final Reveal"
+
+
+class TarikaEyesColorEngine:
+    """Full-screen, full-colour TARIKA animation: gather closed eyes -> smoothly open eyes -> hold."""
+
+    def __init__(self, source_bgr: np.ndarray, cfg: PortraitConfig) -> None:
+        self.cfg = cfg
+        self.canvas_w = cfg.canvas_w
+        self.canvas_h = cfg.canvas_h
+        self.word = cfg.word
+
+        font_path = resolve_font_path(cfg)
+        self.atlas = GlyphAtlas(
+            font_path=font_path,
+            font_size=cfg.eyes_font_size,
+            cell_w=cfg.eyes_cell_w,
+            cell_h=cfg.eyes_cell_h,
+            word=cfg.word,
+        )
+        self.rows = cfg.canvas_h // cfg.eyes_cell_h
+        self.cols = cfg.canvas_w // cfg.eyes_cell_w
+        self.grid_h = self.rows * cfg.eyes_cell_h
+        self.grid_w = self.cols * cfg.eyes_cell_w
+        self.offset_x = (cfg.canvas_w - self.grid_w) // 2
+        self.offset_y = (cfg.canvas_h - self.grid_h) // 2
+
+        grid_mask, self.char_rows = build_grid_mask_and_chars(
+            self.rows, self.cols, self.atlas, cfg.word, cfg.row_stagger
+        )
+        self.full_mask = np.zeros((cfg.canvas_h, cfg.canvas_w), dtype=np.float32)
+        self.full_mask[
+            self.offset_y : self.offset_y + self.grid_h,
+            self.offset_x : self.offset_x + self.grid_w,
+        ] = grid_mask
+
+        # Anatomical full-colour eyes + brows + upper-nose rig
+        self.rig = EyesOnlyRig(source_bgr, out_w=cfg.canvas_w, out_h=cfg.canvas_h)
+        self.closed_art_f32 = self.rig.closed_masked * self.full_mask[:, :, None]
+        self.open_art_f32 = self.rig.open_masked * self.full_mask[:, :, None]
+        self.closed_art_u8 = np.clip(self.closed_art_f32, 0.0, 255.0).astype(np.uint8)
+        self.open_art_u8 = np.clip(self.open_art_f32, 0.0, 255.0).astype(np.uint8)
+
+        self.rng = np.random.default_rng(cfg.random_seed)
+        self.particles = self._build_eye_choreography()
+
+        self._settled = np.zeros((cfg.canvas_h, cfg.canvas_w, 3), dtype=np.float32)
+        self._frame_buf = np.zeros((cfg.canvas_h, cfg.canvas_w, 3), dtype=np.float32)
+        self._baked = [False] * len(self.particles)
+        self._last_time = -1.0
+
+    def _build_eye_choreography(self) -> list[_ColorWordParticle]:
+        cfg = self.cfg
+        word = cfg.word
+        wlen = len(word)
+        cw, ch = self.atlas.cell_w, self.atlas.cell_h
+        closed_rgb = self.rig.closed_masked
+        rng = self.rng
+
+        # Slice grid rows into intact TARIKA word spans, skipping pure-black void cells
+        raw_spans: list[tuple[str, int, int, int, np.ndarray, list[np.ndarray], np.ndarray, bool]] = []
+        for r in range(self.rows):
+            phase = (r * cfg.row_stagger) % wlen
+            y_canvas = self.offset_y + r * ch
+            c = 0
+            while c < self.cols:
+                idx_in_word = (c + phase) % wlen
+                take = min(wlen - idx_in_word, self.cols - c)
+                text = "".join(word[(c + k + phase) % wlen] for k in range(take))
+                x_canvas = self.offset_x + c * cw
+                w_px = take * cw
+                rgb_patch = closed_rgb[y_canvas : y_canvas + ch, x_canvas : x_canvas + w_px]
+                if float(rgb_patch.max()) > 1.5:
+                    gmask = self.atlas.render_text_mask(text)
+                    lmasks = [self.atlas.glyphs[ch_c] for ch_c in text]
+                    target_patch = gmask[:, :, None] * rgb_patch
+                    is_full = (take == wlen and text == word)
+                    raw_spans.append((text, x_canvas, y_canvas, w_px, gmask, lmasks, target_patch, is_full))
+                c += take
+
+        # Choose 18 spaced-out visible full "TARIKA" pioneers for the poetic dark opening
+        full_idxs = [
+            i for i, item in enumerate(raw_spans)
+            if item[7] and float(item[6].max()) > 85.0
+        ]
+        rng.shuffle(full_idxs)
+        pioneer_ids: list[int] = []
+        min_d2 = 180.0 ** 2
+        for idx in full_idxs:
+            _, x, y, w_px, _, _, _, _ = raw_spans[idx]
+            ok = True
+            for cid in pioneer_ids:
+                _, cx0, cy0, _, _, _, _, _ = raw_spans[cid]
+                if (x - cx0) ** 2 + (y - cy0) ** 2 < min_d2:
+                    ok = False
+                    break
+            if ok:
+                pioneer_ids.append(idx)
+            if len(pioneer_ids) == 18:
+                break
+        pioneer_rank = {idx: rk for rk, idx in enumerate(pioneer_ids)}
+
+        cx_mid = self.canvas_w * 0.50
+        cy_mid = self.canvas_h * 0.49
+        particles: list[_ColorWordParticle] = []
+
+        for idx, (text, fx, fy, w_px, gmask, lmasks, target_patch, _) in enumerate(raw_spans):
+            cx_sp = fx + w_px * 0.5
+            cy_sp = fy + ch * 0.5
+            nx = (cx_sp - cx_mid) / (self.canvas_w * 0.5)
+            ny = (cy_sp - cy_mid) / (self.canvas_h * 0.5)
+
+            # Natural average RGB of this span gives authentic colour even while gliding inward
+            mean_rgb = target_patch.reshape(-1, 3).mean(axis=0)
+            # Divide by approximate glyph fill (~0.42) so moving letters shine cleanly in colour
+            mean_rgb = np.clip(mean_rgb / 0.42, 0.0, 255.0)
+            peak_c = float(mean_rgb.max())
+            if peak_c > 1.0:
+                boost = min(2.2, max(1.0, 185.0 / peak_c))
+                flight_col = np.clip(mean_rgb * boost, 0.0, 255.0).astype(np.float32)
+            else:
+                flight_col = np.array([150.0, 118.0, 96.0], dtype=np.float32)
+
+            wave = (
+                0.5
+                + 0.25 * math.sin(nx * 3.0 + ny * 2.5)
+                + 0.25 * math.cos(nx * 2.3 - ny * 3.2)
+            )
+            dist = math.sqrt(nx * nx + ny * ny)
+            focus_t = max(0.0, min(1.0, 1.0 - dist / 1.25))
+
+            is_pioneer = idx in pioneer_rank
+            if is_pioneer:
+                rank = pioneer_rank[idx]
+                t_start = 0.20 + rank * 0.08
+                t_end = min(cfg.eyes_gather_end - 0.5, t_start + float(rng.uniform(3.4, 4.4)))
+                letter_stagger = 0.065 if rank < 12 else 0.025
+                flight_col = np.clip(flight_col * 1.15, 0.0, 255.0)
+            else:
+                t_start = (
+                    1.45
+                    + 1.10 * float(rng.random())
+                    + 0.55 * wave
+                    + 0.50 * focus_t
+                    + float(rng.uniform(-0.20, 0.25))
+                )
+                t_start = max(1.40, min(4.10, t_start))
+
+                t_end = (
+                    3.75
+                    + 2.00 * float(rng.random())
+                    + 0.45 * wave
+                    + 0.30 * focus_t
+                    + float(rng.uniform(-0.20, 0.20))
+                )
+                t_end = max(t_start + 1.85, t_end)
+                t_end = min(cfg.eyes_gather_end - 0.04, t_end)
+                t_start = min(t_start, t_end - 1.50)
+                letter_stagger = 0.0
+
+            angle = math.atan2(ny, nx) + float(rng.uniform(-0.55, 0.55))
+            if is_pioneer:
+                sx = float(rng.uniform(120.0, self.canvas_w - 180.0))
+                sy = float(rng.uniform(80.0, self.canvas_h - 100.0))
+            elif float(rng.random()) < 0.60:
+                rx = float(rng.uniform(self.canvas_w * 0.44, self.canvas_w * 0.66))
+                ry = float(rng.uniform(self.canvas_h * 0.44, self.canvas_h * 0.68))
+                sx = cx_mid + math.cos(angle) * rx
+                sy = cy_mid + math.sin(angle) * ry
+            else:
+                sx = float(rng.uniform(-60.0, self.canvas_w + 40.0))
+                sy = float(rng.uniform(-40.0, self.canvas_h + 40.0))
+
+            dx, dy = fx - sx, fy - sy
+            chord = math.hypot(dx, dy) + 1e-5
+            perp_x, perp_y = -dy / chord, dx / chord
+            swirl_sign = 1.0 if ((fx >= cx_mid) ^ (fy >= cy_mid)) else -1.0
+            if rng.random() < 0.30:
+                swirl_sign = -swirl_sign
+            bend = min(220.0, chord * float(rng.uniform(0.10, 0.28))) * swirl_sign
+            ctrl_x = (sx + fx) * 0.5 + perp_x * bend
+            ctrl_y = (sy + fy) * 0.5 + perp_y * bend
+
+            particles.append(
+                _ColorWordParticle(
+                    text=text,
+                    final_x=fx,
+                    final_y=fy,
+                    width=w_px,
+                    height=ch,
+                    glyph_mask=gmask,
+                    letter_masks=lmasks,
+                    target_rgb_patch=target_patch,
+                    flight_color=flight_col,
+                    start_x=sx,
+                    start_y=sy,
+                    ctrl_x=ctrl_x,
+                    ctrl_y=ctrl_y,
+                    t_start=t_start,
+                    t_end=t_end,
+                    is_pioneer=is_pioneer,
+                    letter_stagger=letter_stagger,
+                )
+            )
+
+        particles.sort(key=lambda pt: (pt.t_end, pt.t_start))
+        return particles
+
+    def reset(self) -> None:
+        self._settled.fill(0.0)
+        self._baked = [False] * len(self.particles)
+        self._last_time = -1.0
+
+    def render_frame(self, t: float) -> np.ndarray:
+        """Render full-screen RGB uint8 frame (1080, 1920, 3) at timestamp t seconds."""
+        cfg = self.cfg
+        t = max(0.0, min(cfg.duration, float(t)))
+
+        # Final stage: both eyes completely open in full natural colour
+        if t >= cfg.eyes_open_end:
+            self._last_time = t
+            return self.open_art_u8
+
+        # Opening animation: smooth anatomical eyelid lift rendered strictly through TARIKA glyphs
+        if t >= cfg.eyes_open_start:
+            raw_open = (t - cfg.eyes_open_start) / max(1e-4, cfg.eyes_open_end - cfg.eyes_open_start)
+            open_t = _ease_eye_open(raw_open)
+            rgb = self.rig.render_rgb(open_t)
+            art = rgb * self.full_mask[:, :, None]
+            self._last_time = t
+            return np.clip(art, 0.0, 255.0).astype(np.uint8)
+
+        # Peaceful closed-eyes hold before opening begins
+        if t >= cfg.eyes_gather_end:
+            self._last_time = t
+            return self.closed_art_u8
+
+        # Stage 1 & 2: Gather thousands of full-colour TARIKA words into closed eyes
+        if t < self._last_time:
+            self.reset()
+
+        settled = self._settled
+        baked = self._baked
+        particles = self.particles
+        cw = self.atlas.cell_w
+
+        for i, pt in enumerate(particles):
+            if baked[i]:
+                continue
+            if t >= pt.t_end:
+                y0, x0 = pt.final_y, pt.final_x
+                settled[y0 : y0 + pt.height, x0 : x0 + pt.width] = pt.target_rgb_patch
+                baked[i] = True
+            else:
+                break
+
+        np.copyto(self._frame_buf, settled)
+        frame = self._frame_buf
+
+        for i, pt in enumerate(particles):
+            if baked[i] or t < pt.t_start:
+                continue
+            dur = max(1e-4, pt.t_end - pt.t_start)
+            raw_u = (t - pt.t_start) / dur
+            u = _ease_cinematic(raw_u)
+            inv = 1.0 - u
+
+            px = inv * inv * pt.start_x + 2.0 * inv * u * pt.ctrl_x + u * u * pt.final_x
+            py = inv * inv * pt.start_y + 2.0 * inv * u * pt.ctrl_y + u * u * pt.final_y
+
+            if pt.letter_stagger > 0.0 and (t - pt.t_start) < 1.5:
+                sprite = np.zeros((pt.height, pt.width, 3), dtype=np.float32)
+                dt = t - pt.t_start
+                for k, lmask in enumerate(pt.letter_masks):
+                    lf = _smoothstep(k * pt.letter_stagger, k * pt.letter_stagger + 0.42, dt)
+                    if lf > 0.0:
+                        sprite[:, k * cw : (k + 1) * cw, :] = (
+                            lmask[:, :, None] * (pt.flight_color * lf)[None, None, :]
+                        )
+            else:
+                fade_in = _smoothstep(0.0, 0.14, raw_u)
+                blend = _smoothstep(0.48, 0.96, raw_u)
+                flight = pt.glyph_mask[:, :, None] * (pt.flight_color * fade_in)[None, None, :]
+                if blend <= 0.001:
+                    sprite = flight
+                else:
+                    sprite = flight * (1.0 - blend) + pt.target_rgb_patch * blend
+
+            TarikaAnimationEngine._blit_subpixel_max(frame, sprite, px, py)
+
+        self._last_time = t
+        return np.clip(frame, 0.0, 255.0).astype(np.uint8)
+
+    def get_stage_label(self, t: float) -> str:
+        cfg = self.cfg
+        if t < cfg.eyes_stage1_end:
+            return "Stage 1 - Awakening"
+        if t < cfg.eyes_gather_end:
+            return "Stage 2 - Gathering Closed Eyes"
+        if t < cfg.eyes_open_start:
+            return "Stage 3 - Eyes Closed"
+        if t < cfg.eyes_open_end:
+            return "Stage 4 - Eyes Opening"
+        return "Stage 5 - Eyes Open Reveal"

@@ -1,0 +1,17 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "echo 'Static showcase - skipping Python/Node package install'",
+  "buildCommand": "mkdir -p public && cp web/index.html public/index.html && cp -r output public/output",
+  "outputDirectory": "public",
+  "headers": [
+    {
+      "source": "/output/(.*\\.mp4)",
+      "headers": [
+        { "key": "Content-Type", "value": "video/mp4" },
+        { "key": "Accept-Ranges", "value": "bytes" },
+        { "key": "Cache-Control", "value": "public, max-age=3600" }
+      ]
+    }
+  ]
+}
