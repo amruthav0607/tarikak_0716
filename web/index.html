@@ -3,169 +3,185 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>TARIKA – Eyes Closed to Open (Full-Colour ASCII)</title>
+  <title>TARIKA – ASCII Portrait Reveal</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
       background: #000000;
-      color: #f0f0f0;
+      color: #e8e8e8;
       font-family: Consolas, "Courier New", monospace;
-      width: 100%;
       min-height: 100vh;
-      overflow-x: hidden;
     }
-    .viewer {
-      position: relative;
-      width: 100vw;
-      height: 100vh;
-      background: #000000;
+    .page {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 28px 20px 48px;
       display: flex;
-      justify-content: center;
+      flex-direction: column;
       align-items: center;
+      gap: 24px;
     }
-    .panel {
-      display: none;
-      width: 100%;
-      height: 100%;
-      justify-content: center;
-      align-items: center;
-      background: #000000;
+    header {
+      text-align: center;
+      letter-spacing: 0.22em;
     }
-    .panel.active { display: flex; }
-    video, .panel img {
-      width: 100%;
-      height: 100%;
-      object-fit: contain;
-      background: #000000;
-      display: block;
+    header h1 {
+      font-size: clamp(1.1rem, 2.2vw, 1.55rem);
+      font-weight: 700;
+      color: #ffffff;
     }
-    .hud {
-      position: fixed;
-      left: 0;
-      right: 0;
-      bottom: 0;
-      padding: 12px 18px;
-      background: linear-gradient(transparent, rgba(0, 0, 0, 0.88));
+    header p {
+      margin-top: 8px;
+      font-size: 0.8rem;
+      letter-spacing: 0.14em;
+      color: #8c8c8c;
+      text-transform: uppercase;
+    }
+    .tabs {
       display: flex;
       flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
+      justify-content: center;
       gap: 10px;
-      opacity: 0.92;
-      transition: opacity 0.25s;
-      z-index: 10;
     }
-    .hud.dim { opacity: 0.14; }
-    .hud:hover { opacity: 1; }
-    .title {
-      font-size: 0.78rem;
-      letter-spacing: 0.16em;
-      color: #d8d8d8;
-      white-space: nowrap;
-    }
-    .controls {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-      align-items: center;
-    }
-    button, a.btn {
-      background: rgba(16, 16, 16, 0.86);
-      color: #dadada;
-      border: 1px solid #353535;
-      padding: 6px 11px;
+    .tab-btn, .dl-btn {
+      background: #0a0a0a;
+      color: #d4d4d4;
+      border: 1px solid #2b2b2b;
+      padding: 8px 16px;
       font-family: inherit;
-      font-size: 0.72rem;
-      letter-spacing: 0.05em;
+      font-size: 0.78rem;
+      letter-spacing: 0.08em;
       cursor: pointer;
       text-decoration: none;
-      transition: background 0.2s, color 0.2s, border-color 0.2s;
+      transition: border-color 0.2s, color 0.2s, background 0.2s;
     }
-    button:hover, a.btn:hover { border-color: #999; color: #fff; }
-    button.active {
+    .tab-btn:hover, .dl-btn:hover {
+      border-color: #888;
+      color: #fff;
+    }
+    .tab-btn.active {
       background: #ffffff;
       color: #000000;
       border-color: #ffffff;
       font-weight: 700;
     }
+    .stage {
+      width: 100%;
+      background: #000000;
+      border: 1px solid #1b1b1b;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      overflow: hidden;
+      min-height: 360px;
+    }
+    .panel {
+      display: none;
+      width: 100%;
+      justify-content: center;
+      align-items: center;
+    }
+    .panel.active {
+      display: flex;
+    }
+    video, .panel img {
+      width: 100%;
+      max-height: 76vh;
+      object-fit: contain;
+      background: #000000;
+      display: block;
+    }
+    .caption {
+      font-size: 0.78rem;
+      color: #808080;
+      text-align: center;
+      letter-spacing: 0.06em;
+      line-height: 1.6;
+    }
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 10px;
+    }
+    .hint {
+      color: #666;
+      font-size: 0.74rem;
+      text-align: center;
+    }
   </style>
 </head>
 <body>
-  <main class="viewer" id="viewer">
-    <div class="panel active" id="panel-video">
-      <video id="reveal-video" autoplay muted loop playsinline controls preload="auto">
-        <source src="/output/tarika_reveal.mp4" type="video/mp4" />
-        Your browser does not support HTML5 video playback.
-      </video>
-    </div>
-    <div class="panel" id="panel-open">
-      <img src="/output/tarika_eyes_open_1080p.png" alt="Full-colour TARIKA open eyes 1080p" />
-    </div>
-    <div class="panel" id="panel-closed">
-      <img src="/output/tarika_eyes_closed_1080p.png" alt="Full-colour TARIKA closed eyes 1080p" />
-    </div>
-    <div class="panel" id="panel-detail">
-      <img src="/output/tarika_eyes_detail_crop.png" alt="Zoomed crop proving pure full-colour TARIKA text" />
-    </div>
-    <div class="panel" id="panel-highres">
-      <img src="/output/tarika_eyes_highres.png" alt="2x high-resolution full-colour TARIKA eyes" />
-    </div>
-    <div class="panel" id="panel-storyboard">
-      <img src="/output/storyboard_preview.png" alt="Eyes Closed to Open storyboard preview" />
+  <main class="page">
+    <header>
+      <h1>TARIKA &mdash; ASCII PORTRAIT REVEAL</h1>
+      <p>23,688 characters &middot; 100% pure TARIKA monospaced typography &middot; 1920&times;1080 60fps</p>
+    </header>
+
+    <nav class="tabs" aria-label="View selector">
+      <button class="tab-btn active" data-tab="video">Animation (16s MP4)</button>
+      <button class="tab-btn" data-tab="portrait">Final 1080p Frame</button>
+      <button class="tab-btn" data-tab="highres">High-Res Portrait (2x)</button>
+      <button class="tab-btn" data-tab="detail">Letter Detail Crop</button>
+      <button class="tab-btn" data-tab="storyboard">4-Stage Storyboard</button>
+    </nav>
+
+    <section class="stage">
+      <div class="panel active" id="panel-video">
+        <video id="reveal-video" controls autoplay muted loop playsinline preload="auto">
+          <source src="/output/tarika_reveal.mp4" type="video/mp4" />
+          Your browser does not support HTML5 video playback.
+        </video>
+      </div>
+      <div class="panel" id="panel-portrait">
+        <img src="/output/tarika_portrait_1080p.png" alt="TARIKA ASCII Portrait 1080p" />
+      </div>
+      <div class="panel" id="panel-highres">
+        <img src="/output/tarika_portrait_highres.png" alt="TARIKA ASCII Portrait High Resolution" />
+      </div>
+      <div class="panel" id="panel-detail">
+        <img src="/output/tarika_detail_crop.png" alt="Zoomed crop proving pure TARIKA letters" />
+      </div>
+      <div class="panel" id="panel-storyboard">
+        <img src="/output/storyboard_preview.png" alt="4-Stage Animation Storyboard" />
+      </div>
+    </section>
+
+    <div class="actions">
+      <button class="tab-btn" id="replay-btn">Replay From Stage 1</button>
+      <a class="dl-btn" href="/output/tarika_reveal.mp4" download="tarika_reveal.mp4">Download MP4 (58.8 MB)</a>
+      <a class="dl-btn" href="/output/tarika_portrait_highres.png" download="tarika_portrait_highres.png">Download High-Res PNG</a>
     </div>
 
-    <div class="hud" id="hud">
-      <div class="title">TARIKA &mdash; FULL-COLOUR EYES (1920&times;1080 &middot; 60 FPS)</div>
-      <div class="controls">
-        <button class="active" data-tab="video">Animation</button>
-        <button data-tab="closed">Closed</button>
-        <button data-tab="open">Open</button>
-        <button data-tab="detail">Letter Zoom</button>
-        <button data-tab="highres">High-Res 2x</button>
-        <button data-tab="storyboard">Storyboard</button>
-        <button id="replay-btn">Replay</button>
-        <button id="fs-btn">Fullscreen</button>
-        <a class="btn" href="/output/tarika_reveal.mp4" download="tarika_reveal.mp4">MP4</a>
-      </div>
-    </div>
+    <p class="caption">
+      Stage 1 (0.0&ndash;2.2s): Empty Screen &rarr; Stage 2 (2.2&ndash;7.4s): Characters Appearing &rarr;
+      Stage 3 (7.4&ndash;11.8s): Face Formation &rarr; Stage 4 (11.8&ndash;16.0s): Final Reveal
+    </p>
+    <p class="hint">Tip: Open the <strong>Letter Detail Crop</strong> or <strong>High-Res Portrait</strong> tab to zoom in and read every individual TARIKA letter.</p>
   </main>
 
   <script>
-    const buttons = document.querySelectorAll('.controls button[data-tab]');
+    const buttons = document.querySelectorAll('.tabs .tab-btn');
     const panels = document.querySelectorAll('.panel');
     const video = document.getElementById('reveal-video');
-    const viewer = document.getElementById('viewer');
-    const hud = document.getElementById('hud');
-    let hideTimer = null;
+    const replayBtn = document.getElementById('replay-btn');
 
     function showTab(name) {
       buttons.forEach(b => b.classList.toggle('active', b.dataset.tab === name));
       panels.forEach(p => p.classList.toggle('active', p.id === 'panel-' + name));
-      if (name === 'video') video.play().catch(() => {});
-      else video.pause();
+      if (name === 'video') {
+        video.play().catch(() => {});
+      } else {
+        video.pause();
+      }
     }
 
     buttons.forEach(btn => btn.addEventListener('click', () => showTab(btn.dataset.tab)));
-    document.getElementById('replay-btn').addEventListener('click', () => {
+    replayBtn.addEventListener('click', () => {
       showTab('video');
       video.currentTime = 0;
       video.play().catch(() => {});
     });
-    document.getElementById('fs-btn').addEventListener('click', () => {
-      if (!document.fullscreenElement) {
-        viewer.requestFullscreen?.().catch(() => {});
-      } else {
-        document.exitFullscreen?.().catch(() => {});
-      }
-    });
-
-    function bumpHud() {
-      hud.classList.remove('dim');
-      clearTimeout(hideTimer);
-      hideTimer = setTimeout(() => hud.classList.add('dim'), 2600);
-    }
-    document.addEventListener('mousemove', bumpHud);
-    bumpHud();
   </script>
 </body>
 </html>

@@ -1,4 +1,4 @@
-"""Interactive full-screen Pygame viewer for the TARIKA – ASCII Portrait Reveal."""
+"""Interactive Pygame viewer for the TARIKA – ASCII Portrait Reveal."""
 
 from __future__ import annotations
 
@@ -7,11 +7,10 @@ import sys
 import time
 from pathlib import Path
 
-import cv2
 import numpy as np
 import pygame
 
-from src.animation_engine import TarikaAnimationEngine, TarikaEyesColorEngine
+from src.animation_engine import TarikaAnimationEngine
 from src.config import PortraitConfig
 from src.image_processor import load_and_process_portrait
 
@@ -20,77 +19,42 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Interactive Pygame player for the TARIKA ASCII Portrait Reveal."
     )
-    parser.add_argument(
-        "--mode", choices=("eyes", "full"), default="eyes",
-        help="eyes: full-screen full-colour closed->open eyes + upper nose (default); full: full-face.",
-    )
     parser.add_argument("--image", type=Path, default=None, help="Path to source portrait.")
-    parser.add_argument("--width", type=int, default=1920, help="Windowed mode width.")
-    parser.add_argument("--height", type=int, default=1080, help="Windowed mode height.")
+    parser.add_argument("--width", type=int, default=1280, help="Initial window width.")
+    parser.add_argument("--height", type=int, default=720, help="Initial window height.")
+    parser.add_argument("--fullscreen", action="store_true", help="Launch in fullscreen mode.")
     parser.add_argument(
-        "--windowed", action="store_true",
-        help="Start in a resizable window instead of full-screen mode.",
-    )
-    parser.add_argument(
-        "--max-frames", type=int, default=0,
+        "--max-frames",
+        type=int,
+        default=0,
         help="Optional frame limit for automated smoke testing (0 = run until closed).",
     )
     return parser.parse_args()
 
 
-def _frame_to_surface(frame: np.ndarray) -> pygame.Surface:
-    """Convert RGB (H, W, 3) or grayscale (H, W) uint8 frame to a Pygame Surface."""
-    if frame.ndim == 2:
-        rgb_whc = np.repeat(frame.T[:, :, np.newaxis], 3, axis=2)
-    else:
-        rgb_whc = np.transpose(frame, (1, 0, 2))
+def _gray_to_surface(gray: np.ndarray) -> pygame.Surface:
+    """Convert (H, W) uint8 grayscale frame to a Pygame RGB Surface cleanly."""
+    # pygame surfarray expects (W, H, 3) layout
+    rgb_whc = np.repeat(gray.T[:, :, np.newaxis], 3, axis=2)
     return pygame.surfarray.make_surface(rgb_whc)
 
 
 def main() -> None:
     args = parse_args()
-    overrides = {"mode": args.mode}
+    overrides = {}
     if args.image is not None:
         overrides["source_image"] = args.image
     cfg = PortraitConfig(**overrides)
 
-    if cfg.mode == "eyes":
-        source_bgr = cv2.imread(str(cfg.source_image), cv2.IMREAD_COLOR)
-        if source_bgr is None:
-            raise FileNotFoundError(f"Could not read source portrait image: {cfg.source_image}")
-        engine = TarikaEyesColorEngine(source_bgr, cfg)
-        stage_jumps = {
-            pygame.K_1: 0.0,
-            pygame.K_2: cfg.eyes_stage1_end + 0.1,
-            pygame.K_3: cfg.eyes_gather_end + 0.2,
-            pygame.K_4: cfg.eyes_open_start + 0.1,
-            pygame.K_5: cfg.eyes_open_end + 0.2,
-            pygame.K_s: cfg.eyes_open_end + 0.2,
-        }
-        caption = "TARIKA – Eyes Closed to Open (Full-Colour ASCII)"
-    else:
-        portrait = load_and_process_portrait(cfg)
-        engine = TarikaAnimationEngine(portrait, cfg)
-        stage_jumps = {
-            pygame.K_1: 0.0,
-            pygame.K_2: cfg.stage1_end + 0.1,
-            pygame.K_3: cfg.stage2_end + 0.1,
-            pygame.K_4: cfg.stage3_end + 0.1,
-            pygame.K_s: cfg.stage3_end + 0.5,
-        }
-        caption = "TARIKA – ASCII Portrait Reveal"
+    portrait = load_and_process_portrait(cfg)
+    engine = TarikaAnimationEngine(portrait, cfg)
 
     pygame.init()
-    pygame.display.set_caption(caption)
+    pygame.display.set_caption("TARIKA – ASCII Portrait Reveal")
 
-    fullscreen = not args.windowed
-    if fullscreen:
-        info = pygame.display.Info()
-        size = (info.current_w or args.width, info.current_h or args.height)
-        screen = pygame.display.set_mode(size, pygame.FULLSCREEN)
-    else:
-        screen = pygame.display.set_mode((args.width, args.height), pygame.RESIZABLE)
-
+    fullscreen = args.fullscreen
+    flags = pygame.FULLSCREEN if fullscreen else pygame.RESIZABLE
+    screen = pygame.display.set_mode((args.width, args.height), flags)
     clock = pygame.time.Clock()
     hint_font = pygame.font.SysFont("consolas", 16)
 
@@ -117,33 +81,35 @@ def main() -> None:
                     sim_time = 0.0
                     paused = False
                     engine.reset()
-                elif event.key in stage_jumps:
-                    sim_time = stage_jumps[event.key]
-                    if sim_time == 0.0:
-                        engine.reset()
+                elif event.key == pygame.K_s:
+                    sim_time = cfg.stage3_end + 0.5
+                elif event.key == pygame.K_1:
+                    sim_time = 0.0
+                    engine.reset()
+                elif event.key == pygame.K_2:
+                    sim_time = cfg.stage1_end + 0.1
+                elif event.key == pygame.K_3:
+                    sim_time = cfg.stage2_end + 0.1
+                elif event.key == pygame.K_4:
+                    sim_time = cfg.stage3_end + 0.1
                 elif event.key == pygame.K_f:
                     fullscreen = not fullscreen
-                    if fullscreen:
-                        info = pygame.display.Info()
-                        screen = pygame.display.set_mode(
-                            (info.current_w or args.width, info.current_h or args.height),
-                            pygame.FULLSCREEN,
-                        )
-                    else:
-                        screen = pygame.display.set_mode(
-                            (min(1280, args.width), min(720, args.height)), pygame.RESIZABLE
-                        )
+                    flags = pygame.FULLSCREEN if fullscreen else pygame.RESIZABLE
+                    screen = pygame.display.set_mode(
+                        (0, 0) if fullscreen else (args.width, args.height), flags
+                    )
             elif event.type == pygame.VIDEORESIZE and not fullscreen:
                 screen = pygame.display.set_mode((event.w, event.h), pygame.RESIZABLE)
 
         if not paused:
             sim_time = min(cfg.duration, sim_time + dt)
 
-        frame = engine.render_frame(sim_time)
-        surf = _frame_to_surface(frame)
+        gray = engine.render_frame(sim_time)
+        surf = _gray_to_surface(gray)
 
         win_w, win_h = screen.get_size()
         screen.fill((0, 0, 0))
+        # Preserve exact 16:9 canvas aspect ratio inside any window size
         scale = min(win_w / cfg.canvas_w, win_h / cfg.canvas_h)
         draw_w = max(1, int(round(cfg.canvas_w * scale)))
         draw_h = max(1, int(round(cfg.canvas_h * scale)))
@@ -156,10 +122,10 @@ def main() -> None:
         if paused:
             hint = (
                 f"PAUSED  |  {engine.get_stage_label(sim_time)}  |  t={sim_time:.1f}s  |  "
-                "Space: Play  R: Replay  1-5: Stages  S: Final  F: Fullscreen  Esc: Quit"
+                "Space: Play  R: Replay  1-4: Stages  S: Final  F: Fullscreen  Esc: Quit"
             )
-            txt = hint_font.render(hint, True, (205, 205, 205))
-            screen.blit(txt, (24, win_h - 34))
+            txt = hint_font.render(hint, True, (185, 185, 185))
+            screen.blit(txt, (20, win_h - 32))
 
         pygame.display.flip()
         clock.tick(cfg.fps)
